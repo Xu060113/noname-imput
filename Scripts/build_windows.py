@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import urllib.request
+import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = ROOT / ".build/windows"
@@ -25,8 +26,37 @@ def executable(name, env, candidates):
     raise SystemExit(f"Missing {name}. Set {env} to its full path.")
 
 
+def document_runtime():
+    packages = [
+        ("https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip",
+         "90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159"),
+        ("https://files.pythonhosted.org/packages/9d/b5/36b52010264f40f35fcd469f62586c0d88753c16682f2e156c42347f884b/pypdf-7.2.0-py3-none-any.whl",
+         "5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1"),
+    ]
+    dest = PAYLOAD / "Documents"
+    dest.mkdir(exist_ok=True)
+    for url, digest in packages:
+        archive = WORK / url.rsplit("/", 1)[1]
+        if not archive.exists():
+            with urllib.request.urlopen(url, timeout=120) as response:
+                data = response.read()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise RuntimeError(f"Download checksum mismatch: {archive.name}")
+            archive.write_bytes(data)
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+            raise RuntimeError(f"Checksum mismatch: {archive.name}")
+        if archive.suffix == ".zip":
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(dest)
+        else:
+            shutil.copy2(archive, dest / "pypdf.whl")
+    (dest / "python314._pth").write_text("python314.zip\n.\npypdf.whl\n", encoding="ascii")
+    shutil.copy2(ROOT / "Scripts/document_worker.py", dest)
+
+
 def main():
     PAYLOAD.mkdir(parents=True, exist_ok=True)
+    document_runtime()
     (ROOT / "dist").mkdir(exist_ok=True)
     zig = executable("zig", "ZIG", [WORK / "tools/ziglang/zig"])
     if subprocess.check_output([zig, "version"], text=True).strip() != "0.13.0":

@@ -16,6 +16,7 @@ static HWND control(HWND parent, const wchar_t *type, const wchar_t *label,
   SendMessageW(child, WM_SETFONT, (WPARAM)messageFont, TRUE);
   return child;
 }
+#include "document_panel.hpp"
 static HWND lengthControl(HWND parent, const wchar_t *label, int id, int y,
                           unsigned value) {
   control(parent, L"STATIC", label, 0, 0, 20, y + 4, 135, 22);
@@ -100,12 +101,14 @@ static LRESULT CALLBACK handler(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     control(w, L"BUTTON", L"导入文件…", WS_TABSTOP, 8, 315, 330, 90, 30);
     control(w, L"BUTTON", L"移除", WS_TABSTOP, 9, 315, 369, 90, 30);
     refreshReferences();
+    control(w, L"BUTTON", L"课程文件夹与链接分析…", WS_TABSTOP, 10, 20, 428, 225, 30);
     control(w, L"BUTTON", L"保存", BS_DEFPUSHBUTTON | WS_TABSTOP, 3, 315, 436,
             90, 30);
-    status = control(w, L"STATIC", L"", 0, 0, 20, 436, 288, 44);
+    status = control(w, L"STATIC", L"", 0, 0, 20, 470, 385, 38);
     return 0;
   }
   case WM_COMMAND:
+    if (LOWORD(wp) == 10) { documents::open(w); return 0; }
     if (LOWORD(wp) == 8) { importReference(w); return 0; }
     if (LOWORD(wp) == 9) {
       LRESULT i = SendMessageW(referenceList, LB_GETCURSEL, 0, 0);
@@ -179,6 +182,30 @@ static LRESULT CALLBACK handler(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
 }
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   if (FAILED(OleInitialize(nullptr))) return 1;
+  int argc = 0;
+  auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (argv && argc > 1) {
+    int code = 1;
+    if (argc == 4 && std::wstring(argv[1]) == L"--extract") {
+      try {
+        auto text = references::extract(argv[2]);
+        if (text.find_first_not_of(L" \t\r\n") != text.npos && text.find(L'\0') == text.npos) {
+          auto bytes = utf8(text);
+          std::ofstream out{std::filesystem::path(argv[3]), std::ios::binary};
+          out.write(bytes.data(), bytes.size());
+          out.close();
+          code = out ? 0 : 1;
+        }
+      } catch (const std::exception &) {}
+    } else if (argc == 2 && std::wstring(argv[1]) == L"--enable-link-reader") {
+      code = documents::setMonitor(true) ? 0 : 1;
+    }
+    LocalFree(argv);
+    OleUninitialize();
+    return code;
+  }
+  if (argv) LocalFree(argv);
+  if (documents::setting(L"LinkReader")) documents::setMonitor(true);
   SetProcessDPIAware();
   HDC screen = GetDC(nullptr);
   dpi = GetDeviceCaps(screen, LOGPIXELSY);
@@ -196,14 +223,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
   RegisterClassW(&c);
   HWND w = CreateWindowW(c.lpszClassName, L"语句拼音 · 控制后台",
                          WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT,
-                         CW_USEDEFAULT, scale(451), scale(535), nullptr,
+                         CW_USEDEFAULT, scale(451), scale(558), nullptr,
                          nullptr, instance, nullptr);
   if (!w)
     return 1;
   ShowWindow(w, show);
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-    if (!IsDialogMessageW(w, &msg)) {
+    auto panel = documents::window;
+    auto dialog = panel && (msg.hwnd == panel || IsChild(panel, msg.hwnd)) ? panel : w;
+    if (!IsDialogMessageW(dialog, &msg)) {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }

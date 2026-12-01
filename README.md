@@ -7,9 +7,9 @@
 | 平台 | 适用系统 | 下载 |
 | --- | --- | --- |
 | macOS | macOS 13 及以上，Apple 芯片或 Intel | [Mac 安装包（ZIP）](https://github.com/Xu060113/noname-imput/releases/download/v1.0.0/Yuju-macOS-universal.zip) |
-| Windows | Windows 10 或 11，Intel／AMD x64 桌面应用 | [Windows 安装程序（EXE）](https://github.com/Xu060113/noname-imput/releases/download/v1.2.1/Yuju-Setup-Windows-x64.exe) |
+| Windows | Windows 10 或 11，Intel／AMD x64 桌面应用 | [Windows 安装程序（EXE）](https://github.com/Xu060113/noname-imput/releases/download/v1.4.0/Yuju-Setup-Windows-x64.exe) |
 
-需要自行构建时，可以下载包含两端代码、词典和测试的[完整源码包](https://github.com/Xu060113/noname-imput/releases/download/v1.2.1/Yuju-Source.zip)。
+需要自行构建时，可以下载包含两端代码、词典和测试的[完整源码包](https://github.com/Xu060113/noname-imput/releases/download/v1.4.0/Yuju-Source.zip)。
 
 ## 试着输入一句话
 
@@ -35,19 +35,17 @@
 
 从旧版本升级后，请重新打开原先正在使用语句拼音的编辑器，以载入新版输入法。
 
-### 英文课程文件问答（Windows 源码版）
+### 课程文件夹与复制链接（Windows）
 
-下载表中的 v1.2.1 早于此功能。构建并安装当前源码后，输入英文问题并以问号结束，或按 Ctrl+V 粘贴不超过 2,000 个字符的英文，停顿后即可逐词选取答案。普通英文输入不再自动续写。中文和中英混合句继续使用常规预测。
+1. 在「控制后台 → 课程文件夹与链接分析 → 选择文件夹…」添加资料目录。输入法会读取目录和子目录中的资料，显示成功和跳过的文件数。原文件有变化时点「重新索引」。旧版脚本生成的知识库可继续使用，直到首次成功保存后台索引。
+2. 勾选「复制链接时自动读取并分析」并开启 AI 后，复制含公开 HTTP 或 HTTPS 链接的文字就会启动分析，无需粘贴或保持设置窗口打开。后台会随当前用户登录启动。打开同一面板查看最近一次分析、来源或读取失败的原因；「清除结果」会同时清除用于后续课程问答的链接正文。
+3. 切换到语句拼音，输入以英文问号结尾的问题，或粘贴 2,000 字符以内的英文问题，逐词选择回答。课程问答会将问题、本地课程索引的全文和最近一组链接摘录发送给 DeepSeek。复制时的自动分析仅发送所复制链接提取出的正文及来源标识。日常中文预测仍可使用单独导入的参考文件。
 
-在源码根目录运行以下命令，指定包含课程 PDF 的文件夹（包括子目录）。
+课程目录和链接共用正文提取功能，支持带文字层的 PDF、静态 HTML、DOCX、XLSX、PPTX、RTF、OpenDocument、TXT、Markdown、CSV、JSON 等。旧版 DOC、XLS、PPT 取决于本机的文字提取器。扫描件需先做 OCR；需要登录、交互或运行网页脚本才能显示的内容可能无法读取。每次复制最多处理 4 个链接，每个最多下载 24 MiB、保留前 8 万字符。结果保存在当前用户的 `%LOCALAPPDATA%\Yuju`。
 
-```powershell
-uv run --with pymupdf python -X utf8 Scripts/build_knowledge.py --set-folders "D:\课程\课件"
-```
+课程回答每组一个候选，最多六句，末尾注明来源和页码或段号。资料中找不到依据时，显示 `Not found in your course files.`。课程模式使用单独的输出预算。下方长度设置和控制后台导入的参考资料仍适用于常规预测。
 
-脚本将各页文字和页码写入 `%LOCALAPPDATA%\Yuju\knowledge.txt`。更新 PDF 后不带参数重跑脚本即可。启用 AI 时，英文课程问答会把问题和整份课程知识文本发送给 DeepSeek；控制后台的「使用光标前的文字」控制常规预测的上下文。没有课程知识文件时，英文课程提问不会发出请求。只含扫描图像的 PDF 需要先做文字识别。
-
-课程回答每组一个候选，最多六句，末尾注明文件名和页码。资料中找不到依据时，显示 `Not found in your course files.`。课程模式使用单独的输出预算。下方长度设置和控制后台导入的参考资料仍适用于常规预测。
+使用会返回 198.18.0.0/15 虚拟地址的 VPN 时，读取器会向 Cloudflare 的加密 DNS 查询目标域名，以验证其公开地址。DNS 查询只包含域名。
 
 ### 调整回答和续写长度
 

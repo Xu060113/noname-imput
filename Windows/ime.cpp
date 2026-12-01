@@ -511,7 +511,9 @@ class Service final : public ITfTextInputProcessor,
       if (!secure(ctx, sel.range, ec) && SUCCEEDED(sel.range->IsEmpty(ec, &empty)) &&
           empty) {
         auto clip = newlinesAsLf(clipboardText());
-        if (clip.size() > maxPaste || hasHan(clip) || !hasEnglishLetter(clip)) {
+        if (clip.size() > maxPaste || hasHan(clip) || !hasEnglishLetter(clip) ||
+            FindStringOrdinal(FIND_FROMSTART, clip.c_str(), -1, L"http://", -1, TRUE) >= 0 ||
+            FindStringOrdinal(FIND_FROMSTART, clip.c_str(), -1, L"https://", -1, TRUE) >= 0) {
           sel.range->Release();
           return;
         }

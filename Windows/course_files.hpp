@@ -1,5 +1,6 @@
 #pragma once
 #include "common.hpp"
+#include "vendor/json.hpp"
 #include <mutex>
 #include <shlobj.h>
 
@@ -31,19 +32,19 @@ inline std::string readTextFile(const std::wstring &path) {
   return out;
 }
 
-// System message for file mode: all course text first (identical on every request, so
-// DeepSeek can reuse its cache), then the rules. Knowledge comes from
-// Scripts/build_knowledge.py in %LOCALAPPDATA%\Yuju; the rules file is installed next
-// to this DLL and is the same file Scripts/test_knowledge_latency.py sends. The text is
-// reloaded only when either file's write time changes. Empty when either file is missing.
+// Prefer the settings index to legacy knowledge.txt. Include the latest link excerpts
+// and reuse the resulting system message until a source or the installed rules change.
 inline std::string fileModeSystem() {
   static std::mutex lock;
   static std::string cached;
-  static FILETIME knowledgeTime{}, rulesTime{};
+  static FILETIME knowledgeTime{}, rulesTime{}, linksTime{};
+  static bool previousGui = false;
   wchar_t local[MAX_PATH];
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, local)))
     return {};
   std::wstring knowledgePath = std::wstring(local) + L"\\Yuju\\knowledge.txt";
+  std::wstring guiPath = std::wstring(local) + L"\\Yuju\\course_index.json";
+  std::wstring linkPath = std::wstring(local) + L"\\Yuju\\links.json";
   HMODULE owner = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&fileModeSystem), &owner)) return {};
@@ -55,17 +56,32 @@ inline std::string fileModeSystem() {
     out = data.ftLastWriteTime;
     return true;
   };
-  FILETIME k{}, r{};
-  if (!stamp(knowledgePath, k) || !stamp(rulesPath, r))
+  FILETIME k{}, r{}, l{};
+  bool gui = stamp(guiPath, k);
+  bool haveKnowledge = gui || stamp(knowledgePath, k);
+  bool haveLinks = stamp(linkPath, l);
+  if ((!haveKnowledge && !haveLinks) || !stamp(rulesPath, r))
     return {};
   std::lock_guard<std::mutex> guard(lock);
-  if (cached.empty() || CompareFileTime(&k, &knowledgeTime) ||
+  if (cached.empty() || previousGui != gui || CompareFileTime(&l, &linksTime) || CompareFileTime(&k, &knowledgeTime) ||
       CompareFileTime(&r, &rulesTime)) {
-    std::string knowledge = readTextFile(knowledgePath), rules = readTextFile(rulesPath);
+    auto stored = [](const std::wstring &path) {
+      auto doc = nlohmann::json::parse(readTextFile(path), nullptr, false);
+      return doc.is_object() && doc.contains("knowledge") && doc["knowledge"].is_string()
+          ? doc["knowledge"].get<std::string>() : std::string{};
+    };
+    std::string knowledge = gui ? stored(guiPath) : readTextFile(knowledgePath);
+    if (haveLinks) {
+      auto linked = stored(linkPath);
+      if (!linked.empty()) knowledge += "\n" + linked;
+    }
+    std::string rules = readTextFile(rulesPath);
     if (knowledge.empty() || rules.empty())
       return {};
     cached = "<course_files>\n" + knowledge + "\n</course_files>\n" + rules;
     knowledgeTime = k;
+    previousGui = gui;
+    linksTime = l;
     rulesTime = r;
   }
   return cached;

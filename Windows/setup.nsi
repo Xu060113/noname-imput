@@ -13,9 +13,11 @@ ShowInstDetails show
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
-!define VERSION "1.3.0"
+!define VERSION "1.4.0"
 !define RUNTIME "$INSTDIR\${VERSION}"
 !macro RemoveRuntime ROOT
+  Delete /REBOOTOK "${ROOT}\Documents\*.*"
+  RMDir /REBOOTOK "${ROOT}\Documents"
   Delete "${ROOT}\file_rules.txt"
   Delete /REBOOTOK "${ROOT}\YujuIME.dll"
   Delete /REBOOTOK "${ROOT}\rime.dll"
@@ -40,6 +42,8 @@ Section
   File "${PAYLOAD}\YujuIME.dll"
   File "${PAYLOAD}\YujuSettings.exe"
   File "${PAYLOAD}\rime.dll"
+  SetOutPath "${RUNTIME}\Documents"
+  File "${PAYLOAD}\Documents\*.*"
   SetOutPath "${RUNTIME}\Rime\build"
   File "${PAYLOAD}\Rime\build\*"
   SetOutPath "$INSTDIR\Licenses"
@@ -63,6 +67,7 @@ Section
   CreateShortCut "$SMPROGRAMS\语句拼音\卸载语句拼音.lnk" "$INSTDIR\Uninstall.exe"
 SectionEnd
 Section "Uninstall"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "YujuLinkReader"
   SetShellVarContext all
   SetRegView 64
   ${DisableX64FSRedirection}
