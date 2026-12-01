@@ -115,7 +115,25 @@ class Service final : public ITfTextInputProcessor,
   // Ctrl+V seen: after the pause, read the clipboard and ask about the pasted text.
   ITfContext *pasteContext = nullptr;
   ULONGLONG pasteDue = 0;
+  ULONGLONG pasteDeadline = 0;
+  unsigned long long readGeneration = 0;
+  bool readPending = false;
+  HHOOK pasteHook = nullptr;
+  inline static thread_local HWND pasteWindow = nullptr;
   static constexpr size_t maxPaste = 2000;
+  static bool pasteShortcut(WPARAM key) {
+    return GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0 &&
+           ((key == 'V' && GetKeyState(VK_CONTROL) < 0) ||
+            (key == VK_INSERT && GetKeyState(VK_SHIFT) < 0 && GetKeyState(VK_CONTROL) >= 0));
+  }
+  static LRESULT CALLBACK onThreadMessage(int code, WPARAM removed, LPARAM data) {
+    if (code == HC_ACTION && removed == PM_REMOVE && pasteWindow) {
+      const auto &msg = *reinterpret_cast<const MSG *>(data);
+      if (msg.message == WM_KEYDOWN && pasteShortcut(msg.wParam))
+        PostMessageW(pasteWindow, WM_APP + 3, (WPARAM)GetFocus(), 0);
+    }
+    return CallNextHookEx(nullptr, code, removed, data);
+  }
   static LRESULT CALLBACK windowProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     auto self = (Service *)GetWindowLongPtrW(w, GWLP_USERDATA);
     if (msg == WM_NCCREATE) {
@@ -134,6 +152,17 @@ class Service final : public ITfTextInputProcessor,
     if (msg == WM_APP + 2 && self) {
       if (self->stream)
         self->poll();
+      return 0;
+    }
+    if (msg == WM_APP + 3 && self) {
+      if (wp && (HWND)wp == GetFocus() && !self->pasteDue) {
+        ITfDocumentMgr *doc = nullptr;
+        ITfContext *ctx = nullptr;
+        if (SUCCEEDED(self->manager->GetFocus(&doc)) && doc) doc->GetTop(&ctx);
+        if (ctx) self->notePaste(ctx);
+        release(ctx);
+        release(doc);
+      }
       return 0;
     }
     if (msg == WM_MOUSEACTIVATE)
@@ -200,6 +229,8 @@ class Service final : public ITfTextInputProcessor,
     }
   }
   void clearAll() {
+    ++readGeneration;
+    readPending = false;
     selectionKey = 0;
     pasteDue = 0;
     release(pasteContext);
@@ -219,6 +250,25 @@ class Service final : public ITfTextInputProcessor,
         ctx->RequestEditSession(id, session, TF_ES_SYNC | access, &hr);
     session->Release();
     return SUCCEEDED(request) && hr == S_OK;
+  }
+  // Timer callbacks run outside a key edit session. Some stores defer their read lock.
+  void timerRead(ITfContext *ctx, std::function<void(TfEditCookie)> action) {
+    if (readPending) return;
+    readPending = true;
+    auto generation = readGeneration;
+    AddRef();
+    ctx->AddRef();
+    std::shared_ptr<Service> owner(this, [](Service *s) { s->Release(); });
+    std::shared_ptr<ITfContext> target(ctx, [](ITfContext *c) { c->Release(); });
+    auto session = new Edit([owner, target, generation, action = std::move(action)](TfEditCookie ec) {
+      if (owner->readGeneration != generation) return;
+      owner->readPending = false;
+      if (target.get() == owner->context || target.get() == owner->pasteContext) action(ec);
+    });
+    HRESULT reply = E_FAIL;
+    auto hr = ctx->RequestEditSession(id, session, TF_ES_ASYNCDONTCARE | TF_ES_READ, &reply);
+    if ((FAILED(hr) || FAILED(reply)) && readGeneration == generation) readPending = false;
+    session->Release();
   }
   bool secure(ITfContext *ctx, ITfRange *range, TfEditCookie ec) {
     if (restricted)
@@ -428,15 +478,13 @@ class Service final : public ITfTextInputProcessor,
   }
   // Called after clearAll() for a key this service lets through. Ctrl+V (also with
   // Shift) starts the paste question timer; the application does the pasting itself.
-  void notePaste(ITfContext *ctx, WPARAM vk) {
-    if (vk != 'V' || GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0 ||
-        GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0 || restricted ||
-        !ime || !popup || !aiEnabled())
-      return;
-    release(pasteContext);
+  void notePaste(ITfContext *ctx) {
+    if (restricted || !ime || !popup || !aiEnabled()) return;
+    clearAll();
     pasteContext = ctx;
     ctx->AddRef();
     pasteDue = GetTickCount64() + 600;
+    pasteDeadline = pasteDue + 2400;
     SetTimer(popup, 1, 75, nullptr);
   }
   std::wstring clipboardText() {
@@ -486,8 +534,6 @@ class Service final : public ITfTextInputProcessor,
   // characters) sits right before the caret, ask about it with the course files.
   void startPasteQuestion() {
     ITfContext *ctx = pasteContext;
-    pasteContext = nullptr;
-    pasteDue = 0;
     ITfDocumentMgr *doc = nullptr;
     ITfContext *focused = nullptr;
     if (SUCCEEDED(manager->GetFocus(&doc)) && doc) {
@@ -496,12 +542,12 @@ class Service final : public ITfTextInputProcessor,
     }
     bool active = ctx && focused == ctx;
     release(focused);
-    if (!active || !aiEnabled()) {
-      release(ctx);
+    if (!active || !aiEnabled() || GetTickCount64() > pasteDeadline) {
       clearAll();
       return;
     }
-    edit(ctx, TF_ES_READ, [&](TfEditCookie ec) {
+    timerRead(ctx, [this, ctx](TfEditCookie ec) {
+      if (ctx != pasteContext || GetTickCount64() > pasteDeadline || !aiEnabled()) return;
       TF_SELECTION sel{};
       ULONG count = 0;
       if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &count)) ||
@@ -521,8 +567,13 @@ class Service final : public ITfTextInputProcessor,
         auto to = clip.find_last_not_of(L" \t\n");
         std::wstring before = textBefore(sel.range, ec, (LONG)clip.size() * 2);
         std::wstring lf = newlinesAsLf(before);
-        if (lf.size() >= clip.size() &&
-            lf.compare(lf.size() - clip.size(), clip.size(), clip) == 0) {
+        // HTML editors may substitute a nonbreaking space or discard trailing whitespace.
+        std::replace(lf.begin(), lf.end(), L'\u00a0', L' ');
+        std::replace(clip.begin(), clip.end(), L'\u00a0', L' ');
+        auto pasted = clip.substr(0, clip.find_last_not_of(L" \t\n") + 1);
+        lf.erase(lf.find_last_not_of(L" \t\n") + 1);
+        if (lf.size() >= pasted.size() &&
+            lf.compare(lf.size() - pasted.size(), pasted.size(), pasted) == 0) {
           track(ctx, sel.range);
           prior = before.size() > 512 ? before.substr(before.size() - 512) : before;
           question = clip.substr(from, to - from + 1);
@@ -531,13 +582,12 @@ class Service final : public ITfTextInputProcessor,
           fileMode = true;
           limits = readLengthLimits();
           stream = predict(question, accepted, mode, limits, {}, "en", true);
+          pasteDue = 0;
+          release(pasteContext);
         }
       }
       sel.range->Release();
     });
-    release(ctx);
-    if (!stream)
-      clearAll();
   }
   void poll() {
     if (pasteDue) {
@@ -566,8 +616,7 @@ class Service final : public ITfTextInputProcessor,
       return;
     }
     ITfContext *ctx = context;
-    ctx->AddRef();
-    edit(ctx, TF_ES_READ, [&](TfEditCookie ec) {
+    timerRead(ctx, [this, ctx](TfEditCookie ec) {
       TF_SELECTION sel{};
       ULONG count = 0;
       if (FAILED(
@@ -626,7 +675,6 @@ class Service final : public ITfTextInputProcessor,
       }
       sel.range->Release();
     });
-    ctx->Release();
   }
   int symbol(WPARAM vk, LPARAM flags) {
     switch (vk) {
@@ -865,11 +913,20 @@ public:
       hr = km->AdviseKeyEventSink(id, this, TRUE);
       km->Release();
     }
+    if (SUCCEEDED(hr) && !pasteWindow) {
+      pasteHook = SetWindowsHookExW(WH_GETMESSAGE, onThreadMessage, nullptr, GetCurrentThreadId());
+      if (pasteHook) pasteWindow = popup;
+    }
     return hr;
   }
   HRESULT STDMETHODCALLTYPE Deactivate() override {
     if (!manager)
       return S_OK;
+    if (pasteHook) {
+      pasteWindow = nullptr;
+      UnhookWindowsHookEx(pasteHook);
+      pasteHook = nullptr;
+    }
     clearAll();
     if (ime) {
       rime()->destroy_session(ime);
@@ -906,8 +963,8 @@ public:
     if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_CAPITAL || vk == VK_CONTROL || vk == VK_MENU)
       return S_OK;
     if (!wants(vk, lp)) {
-      clearAll();
-      notePaste(ctx, vk);
+      if (pasteShortcut(vk)) notePaste(ctx);
+      else clearAll();
       return S_OK;
     }
     edit(ctx, TF_ES_READ, [&](TfEditCookie ec) {

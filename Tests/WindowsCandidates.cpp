@@ -71,6 +71,44 @@ static std::wstring candidateWord(HWND popup, int key = '1') {
 }
 
 static bool checkInput(HWND editor, ITfKeystrokeMgr *keyboard, const std::string &scenario) {
+  if (scenario == "paste" || scenario == "paste-delayed" || scenario == "paste-host") {
+    // Never change the user's clipboard or insert unrelated text into the test.
+    if (!OpenClipboard(editor)) return false;
+    auto data = GetClipboardData(CF_UNICODETEXT);
+    auto ptr = data ? static_cast<const wchar_t *>(GlobalLock(data)) : nullptr;
+    constexpr wchar_t sampleText[] = L"what is data";
+    bool sample = ptr && GlobalSize(data) >= sizeof(sampleText) &&
+                  !wmemcmp(ptr, sampleText, sizeof(sampleText) / sizeof(wchar_t));
+    if (ptr) GlobalUnlock(data);
+    CloseClipboard();
+    if (!sample) { puts("Paste test needs the sample 'what is data' on the clipboard."); return false; }
+    BYTE keys[256]{};
+    GetKeyboardState(keys);
+    BYTE saved = keys[VK_CONTROL];
+    keys[VK_CONTROL] = 0x80;
+    SetKeyboardState(keys);
+    BOOL eaten = FALSE;
+    if (scenario == "paste-host") {
+      PostMessageW(editor, WM_KEYDOWN, 'V', 1);
+      MSG message;
+      PeekMessageW(&message, editor, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
+    } else {
+      keyboard->TestKeyDown('V', 1, &eaten);
+    }
+    keys[VK_CONTROL] = saved;
+    SetKeyboardState(keys);
+    if (eaten) return false;
+    if (scenario == "paste-delayed") pumpMessages(1050);
+    SendMessageW(editor, WM_PASTE, 0, 0);
+    if (textOf(editor) != L"what is data") return false;
+    auto popup = waitForCandidates();
+    if (!popup) { puts("No first candidate after paste."); return false; }
+    auto word = candidateWord(popup);
+    if (word.empty() || !press(keyboard, '1') || textOf(editor) != L"what is data " + word) return false;
+    if (word == L"Not found in your course files.") return true;
+    pumpMessages(120);
+    return waitForCandidates() && press(keyboard, '1');
+  }
   if (scenario == "english-idle") {
     for (int key : std::string("DATA"))
       if (!press(keyboard, key)) return false;

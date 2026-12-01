@@ -7,9 +7,9 @@
 | 平台 | 适用系统 | 下载 |
 | --- | --- | --- |
 | macOS | macOS 13 及以上，Apple 芯片或 Intel | [Mac 安装包（ZIP）](https://github.com/Xu060113/noname-imput/releases/download/v1.0.0/Yuju-macOS-universal.zip) |
-| Windows | Windows 10 或 11，Intel／AMD x64 桌面应用 | [Windows 安装程序（EXE）](https://github.com/Xu060113/noname-imput/releases/download/v1.4.0/Yuju-Setup-Windows-x64.exe) |
+| Windows | Windows 10 或 11，Intel／AMD x64 桌面应用 | [Windows 安装程序（EXE）](https://github.com/Xu060113/noname-imput/releases/download/v1.4.1/Yuju-Setup-Windows-x64.exe) |
 
-需要自行构建时，可以下载包含两端代码、词典和测试的[完整源码包](https://github.com/Xu060113/noname-imput/releases/download/v1.4.0/Yuju-Source.zip)。
+需要自行构建时，可以下载包含两端代码、词典和测试的[完整源码包](https://github.com/Xu060113/noname-imput/releases/download/v1.4.1/Yuju-Source.zip)。
 
 ## 试着输入一句话
 
@@ -40,6 +40,8 @@
 1. 在「控制后台 → 课程文件夹与链接分析 → 选择文件夹…」添加资料目录。输入法会读取目录和子目录中的资料，显示成功和跳过的文件数。原文件有变化时点「重新索引」。旧版脚本生成的知识库可继续使用，直到首次成功保存后台索引。
 2. 勾选「复制链接时自动读取并分析」并开启 AI 后，复制含公开 HTTP 或 HTTPS 链接的文字就会启动分析，无需粘贴或保持设置窗口打开。后台会随当前用户登录启动。打开同一面板查看最近一次分析、来源或读取失败的原因；「清除结果」会同时清除用于后续课程问答的链接正文。
 3. 切换到语句拼音，输入以英文问号结尾的问题，或粘贴 2,000 字符以内的英文问题，逐词选择回答。课程问答会将问题、本地课程索引的全文和最近一组链接摘录发送给 DeepSeek。复制时的自动分析仅发送所复制链接提取出的正文及来源标识。日常中文预测仍可使用单独导入的参考文件。
+
+例如，选中语句拼音后，在输入框按 Ctrl+V 粘贴 `what is data`，把光标留在句末。粘贴提问可以省略问号。出现候选后按数字 1 或 Tab，在同一行继续选择。使用 Shift+Insert 粘贴也可以触发。编辑器需要向 Windows 输入法提供光标前的文字；密码和私密输入框会跳过。
 
 课程目录和链接共用正文提取功能，支持带文字层的 PDF、静态 HTML、DOCX、XLSX、PPTX、RTF、OpenDocument、TXT、Markdown、CSV、JSON 等。旧版 DOC、XLS、PPT 取决于本机的文字提取器。扫描件需先做 OCR；需要登录、交互或运行网页脚本才能显示的内容可能无法读取。每次复制最多处理 4 个链接，每个最多下载 24 MiB、保留前 8 万字符。结果保存在当前用户的 `%LOCALAPPDATA%\Yuju`。
 

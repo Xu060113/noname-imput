@@ -110,7 +110,7 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
       L"Yuju/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0)};
   if (!session.value)
     return;
-  WinHttpSetTimeouts(session.value, 4000, 5000, files ? 20000 : 7000, files ? 20000 : 15000);
+  WinHttpSetTimeouts(session.value, 4000, 5000, files ? 20000 : 7000, files ? 60000 : 15000);
   InternetHandle connection{WinHttpConnect(session.value, L"api.deepseek.com",
                                            INTERNET_DEFAULT_HTTPS_PORT, 0)};
   if (!connection.value)
