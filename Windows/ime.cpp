@@ -111,6 +111,11 @@ class Service final : public ITfTextInputProcessor,
   std::wstring pressedWord;
   std::shared_ptr<Stream> stream;
   ULONGLONG due = 0;
+  bool fileMode = false; // this question carries the course files
+  // Ctrl+V seen: after the pause, read the clipboard and ask about the pasted text.
+  ITfContext *pasteContext = nullptr;
+  ULONGLONG pasteDue = 0;
+  static constexpr size_t maxPaste = 2000;
   static LRESULT CALLBACK windowProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     auto self = (Service *)GetWindowLongPtrW(w, GWLP_USERDATA);
     if (msg == WM_NCCREATE) {
@@ -118,7 +123,7 @@ class Service final : public ITfTextInputProcessor,
       SetWindowLongPtrW(w, GWLP_USERDATA, (LONG_PTR)self);
     }
     if (msg == WM_TIMER && wp == 1 && self) {
-      if (self->due || self->stream)
+      if (self->due || self->stream || self->pasteDue)
         self->poll();
       return 0;
     }
@@ -187,6 +192,7 @@ class Service final : public ITfTextInputProcessor,
     requestStart = 0;
     verifyCommitUntil = 0;
     mode.clear();
+    fileMode = false;
     replyLanguage.clear();
     if (popup) {
       KillTimer(popup, 1);
@@ -195,6 +201,8 @@ class Service final : public ITfTextInputProcessor,
   }
   void clearAll() {
     selectionKey = 0;
+    pasteDue = 0;
+    release(pasteContext);
     clearPrediction();
     release(anchor);
     release(context);
@@ -418,7 +426,123 @@ class Service final : public ITfTextInputProcessor,
     verifyCommitUntil = GetTickCount64() + 500;
     return true;
   }
+  // Called after clearAll() for a key this service lets through. Ctrl+V (also with
+  // Shift) starts the paste question timer; the application does the pasting itself.
+  void notePaste(ITfContext *ctx, WPARAM vk) {
+    if (vk != 'V' || GetKeyState(VK_CONTROL) >= 0 || GetKeyState(VK_MENU) < 0 ||
+        GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0 || restricted ||
+        !ime || !popup || !aiEnabled())
+      return;
+    release(pasteContext);
+    pasteContext = ctx;
+    ctx->AddRef();
+    pasteDue = GetTickCount64() + 600;
+    SetTimer(popup, 1, 75, nullptr);
+  }
+  std::wstring clipboardText() {
+    std::wstring text;
+    if (!OpenClipboard(popup))
+      return text;
+    if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
+      if (auto p = (const wchar_t *)GlobalLock(data)) {
+        size_t limit = std::min<size_t>(GlobalSize(data) / sizeof(wchar_t), maxPaste * 2 + 1);
+        text.assign(p, wcsnlen(p, limit));
+        GlobalUnlock(data);
+      }
+    }
+    CloseClipboard();
+    return text;
+  }
+  // Up to `count` characters immediately before the start of the selection.
+  std::wstring textBefore(ITfRange *sel, TfEditCookie ec, LONG count) {
+    std::wstring text;
+    ITfRange *range = nullptr;
+    LONG moved = 0;
+    if (FAILED(sel->Clone(&range)))
+      return text;
+    range->Collapse(ec, TF_ANCHOR_START);
+    if (SUCCEEDED(range->ShiftStart(ec, -count, &moved, nullptr)) && moved < 0) {
+      std::vector<wchar_t> buffer((size_t)-moved);
+      ULONG read = 0;
+      if (SUCCEEDED(range->GetText(ec, 0, buffer.data(), (ULONG)buffer.size(), &read)))
+        text.assign(buffer.data(), read);
+    }
+    range->Release();
+    return text;
+  }
+  static std::wstring newlinesAsLf(std::wstring s) {
+    std::wstring out;
+    for (size_t i = 0; i < s.size(); i++) {
+      if (s[i] == L'\r') {
+        out += L'\n';
+        if (i + 1 < s.size() && s[i + 1] == L'\n')
+          i++;
+      } else
+        out += s[i];
+    }
+    return out;
+  }
+  // The pause after Ctrl+V is over: if the clipboard text (English, at most 2000
+  // characters) sits right before the caret, ask about it with the course files.
+  void startPasteQuestion() {
+    ITfContext *ctx = pasteContext;
+    pasteContext = nullptr;
+    pasteDue = 0;
+    ITfDocumentMgr *doc = nullptr;
+    ITfContext *focused = nullptr;
+    if (SUCCEEDED(manager->GetFocus(&doc)) && doc) {
+      doc->GetTop(&focused);
+      doc->Release();
+    }
+    bool active = ctx && focused == ctx;
+    release(focused);
+    if (!active || !aiEnabled()) {
+      release(ctx);
+      clearAll();
+      return;
+    }
+    edit(ctx, TF_ES_READ, [&](TfEditCookie ec) {
+      TF_SELECTION sel{};
+      ULONG count = 0;
+      if (FAILED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &count)) ||
+          !count)
+        return;
+      BOOL empty = FALSE;
+      if (!secure(ctx, sel.range, ec) && SUCCEEDED(sel.range->IsEmpty(ec, &empty)) &&
+          empty) {
+        auto clip = newlinesAsLf(clipboardText());
+        if (clip.size() > maxPaste || hasHan(clip) || !hasEnglishLetter(clip)) {
+          sel.range->Release();
+          return;
+        }
+        auto from = clip.find_first_not_of(L" \t\n");
+        auto to = clip.find_last_not_of(L" \t\n");
+        std::wstring before = textBefore(sel.range, ec, (LONG)clip.size() * 2);
+        std::wstring lf = newlinesAsLf(before);
+        if (lf.size() >= clip.size() &&
+            lf.compare(lf.size() - clip.size(), clip.size(), clip) == 0) {
+          track(ctx, sel.range);
+          prior = before.size() > 512 ? before.substr(before.size() - 512) : before;
+          question = clip.substr(from, to - from + 1);
+          accepted.clear();
+          mode = "answer";
+          fileMode = true;
+          limits = readLengthLimits();
+          stream = predict(question, accepted, mode, limits, {}, "en", true);
+        }
+      }
+      sel.range->Release();
+    });
+    release(ctx);
+    if (!stream)
+      clearAll();
+  }
   void poll() {
+    if (pasteDue) {
+      if (GetTickCount64() >= pasteDue)
+        startPasteQuestion();
+      return;
+    }
     if (!context || !anchor || !aiEnabled()) {
       clearPrediction();
       return;
@@ -462,11 +586,11 @@ class Service final : public ITfTextInputProcessor,
       verifyCommitUntil = 0;
       if (due && GetTickCount64() >= due) {
         due = 0;
-        if (useCaretContext()) {
+        if (!fileMode && useCaretContext()) {
           auto prefix = textBeforeCaret(sel.range, ec);
           if (!prefix.empty()) question = std::move(prefix);
         }
-        stream = predict(question, accepted, mode, limits);
+        stream = predict(question, accepted, mode, limits, {}, fileMode ? "en" : "", fileMode);
       }
       if (stream) {
         bool completed, languageInterrupted;
@@ -488,9 +612,9 @@ class Service final : public ITfTextInputProcessor,
         }
         if (completed) {
           size_t used = characterCount(accepted);
-          if ((languageInterrupted && used > requestStart && used < limits.forMode(mode)) ||
+          if (!fileMode && ((languageInterrupted && used > requestStart && used < limits.forMode(mode)) ||
               limits.needsMoreAnswer(mode, used, requestStart) ||
-              needsMoreContinuation(mode, accepted, requestStart, limits)) {
+              needsMoreContinuation(mode, accepted, requestStart, limits))) {
             requestStart = used;
             stream = predict(question, accepted, mode, limits, lastAccepted, replyLanguage);
           } else {
@@ -575,13 +699,15 @@ class Service final : public ITfTextInputProcessor,
         return true;
       size_t n = vk == VK_TAB ? 0 : vk - '1';
       std::wstring word = spaced(words[n], accepted.empty() ? question : accepted);
+      if (fileMode && accepted.empty() && !prior.empty() && !iswspace(prior.back()) &&
+          !word.empty() && !iswspace(word.front())) word.insert(0, 1, L' ');
       if (!insert(ctx, sel, ec, word)) {
         clearAll();
         return false;
       }
       accepted += word;
       lastAccepted = words[n];
-      if (characterCount(accepted) >= limits.forMode(mode)) {
+      if (!fileMode && characterCount(accepted) >= limits.forMode(mode)) {
         clearPrediction();
         return true;
       }
@@ -609,10 +735,19 @@ class Service final : public ITfTextInputProcessor,
       track(ctx, sel);
     std::wstring commit;
     bool handled = true;
+    int ch = symbol(vk, flags);
+    // Judge the sentence from the document itself: letters typed with Shift or Caps
+    // Lock reach the application directly and never enter `prior`.
+    std::wstring typed = textBefore(sel, ec, 512);
+    std::wstring sentence = currentSentence(typed.empty() ? prior : typed);
     if (vk == VK_RETURN && !raw.empty()) {
       const char *input = rime()->get_input(ime);
       commit = spaced(wide(input ? input : ""), prior);
       rime()->clear_composition(ime);
+    } else if (raw.empty() && ch > 0 && ch < 128 && strchr(",.?!:;()[]/", ch) &&
+               !sentence.empty() && !hasHan(sentence)) {
+      // Inside an English sentence punctuation stays half-width ("?" not "？").
+      commit = spaced(std::wstring(1, (wchar_t)ch), prior);
     } else {
       handled = rime()->process_key(ime, symbol(vk, flags), 0);
       RIME_STRUCT(RimeCommit, c);
@@ -638,9 +773,19 @@ class Service final : public ITfTextInputProcessor,
     }
     if (raw.empty() && !commit.empty() && aiEnabled()) {
       limits = readLengthLimits();
-      question = prior;
-      due = GetTickCount64() + 600;
-      SetTimer(popup, 1, 75, nullptr);
+      auto now = typed.empty() ? prior : typed + commit;
+      auto current = currentSentence(now);
+      if (hasHan(current)) {
+        question = prior;
+      } else if (hasEnglishLetter(current) && endsWithQuestionMark(now)) {
+        question = current + L"?";
+        mode = "answer";
+        fileMode = true;
+      }
+      if (!question.empty()) {
+        due = GetTickCount64() + 600;
+        SetTimer(popup, 1, 75, nullptr);
+      }
     }
     schedulePaint();
     return handled;
@@ -756,10 +901,11 @@ public:
       *eaten = TRUE;
       return S_OK;
     }
-    if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU)
+    if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_CAPITAL || vk == VK_CONTROL || vk == VK_MENU)
       return S_OK;
     if (!wants(vk, lp)) {
       clearAll();
+      notePaste(ctx, vk);
       return S_OK;
     }
     edit(ctx, TF_ES_READ, [&](TfEditCookie ec) {

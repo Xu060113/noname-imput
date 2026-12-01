@@ -13,9 +13,10 @@ ShowInstDetails show
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
-!define VERSION "1.2.1"
+!define VERSION "1.3.0"
 !define RUNTIME "$INSTDIR\${VERSION}"
 !macro RemoveRuntime ROOT
+  Delete "${ROOT}\file_rules.txt"
   Delete /REBOOTOK "${ROOT}\YujuIME.dll"
   Delete /REBOOTOK "${ROOT}\rime.dll"
   Delete /REBOOTOK "${ROOT}\YujuSettings.exe"
@@ -35,6 +36,7 @@ Section
   SetRegView 64
   SetShellVarContext all
   SetOutPath "${RUNTIME}"
+  File "file_rules.txt"
   File "${PAYLOAD}\YujuIME.dll"
   File "${PAYLOAD}\YujuSettings.exe"
   File "${PAYLOAD}\rime.dll"

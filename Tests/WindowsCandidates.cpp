@@ -71,8 +71,15 @@ static std::wstring candidateWord(HWND popup, int key = '1') {
 }
 
 static bool checkInput(HWND editor, ITfKeystrokeMgr *keyboard, const std::string &scenario) {
+  if (scenario == "english-idle") {
+    for (int key : std::string("DATA"))
+      if (!press(keyboard, key)) return false;
+    if (!press(keyboard, VK_RETURN)) return false;
+    pumpMessages(3000);
+    return textOf(editor) == L"data" && !visibleCandidates();
+  }
   if (scenario == "context") {
-    const std::wstring prefix = L"My project code is Lantern713. Reply with only my project ";
+    const std::wstring prefix = L"我的项目代号是 Lantern713。只回答代号，请重复 project ";
     const std::wstring suffix = L" My project code has changed to Violet852. Use the new code.";
     SetWindowTextW(editor, (prefix + suffix).c_str());
     SendMessageW(editor, EM_SETSEL, prefix.size(), prefix.size());

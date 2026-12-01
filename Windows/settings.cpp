@@ -85,7 +85,7 @@ static LRESULT CALLBACK handler(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     SendMessageW(enabled, BM_SETCHECK,
                  aiEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
     control(w, L"STATIC",
-            L"开启 AI 后，输入片段和匹配到的参考文件摘录会发送给 DeepSeek。",
+            L"常规预测发送输入片段及参考摘录。英文问号或粘贴英文触发课程问答时，会向 DeepSeek 发送问题和整份课程知识文本。",
             0, 0, 20, 122, 380, 50);
     auto limits = readLengthLimits();
     answerField = lengthControl(w, L"问题回答上限", 4, 184, limits.answer);

@@ -70,6 +70,37 @@ inline bool writeLengthLimits(const LengthLimits &limits) {
                          L"PredictionLengths", REG_BINARY, pair,
                          sizeof(pair)) == ERROR_SUCCESS;
 }
+inline bool isHan(wchar_t c) {
+  return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) ||
+         (c >= 0xF900 && c <= 0xFAFF);
+}
+// A sentence counts as Chinese as soon as it holds one Chinese character.
+inline bool hasHan(const std::wstring &s) {
+  return std::any_of(s.begin(), s.end(), isHan);
+}
+// The sentence the caret is in: text after the previous 。！？.!? or line break,
+// without the end marks and spaces the text itself finishes with.
+inline std::wstring currentSentence(const std::wstring &text) {
+  const wchar_t *ends = L"。！？.!?\r\n";
+  auto isEnd = [&](wchar_t c) { return c && wcschr(ends, c); };
+  size_t stop = text.size();
+  while (stop && (isEnd(text[stop - 1]) || text[stop - 1] == L' '))
+    --stop;
+  size_t start = stop;
+  while (start && !isEnd(text[start - 1]))
+    --start;
+  while (start < stop && text[start] == L' ')
+    ++start;
+  return text.substr(start, stop - start);
+}
+inline bool endsWithQuestionMark(const std::wstring &text) {
+  auto last = text.find_last_not_of(L' ');
+  return last != std::wstring::npos &&
+         (text[last] == L'?' || text[last] == L'？');
+}
+inline bool hasEnglishLetter(const std::wstring &s) {
+  return s.find_first_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") != s.npos;
+}
 inline std::wstring moduleDir(HMODULE module) {
   wchar_t path[32768];
   DWORD length = GetModuleFileNameW(module, path, 32768);

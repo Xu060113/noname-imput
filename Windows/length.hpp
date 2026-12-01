@@ -52,12 +52,19 @@ inline std::wstring spaced(std::wstring word, const std::wstring &previous) {
   auto letter = [](wchar_t c) {
     return (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
   };
+  auto alnum = [&](wchar_t c) { return letter(c) || (c >= L'0' && c <= L'9'); };
   auto last = previous.back();
-  if (wcschr(L",.!?;:)]’'", word[first]) || iswspace(last))
+  wchar_t head = word[first];
+  if (wcschr(L",.!?;:)]’'”", head) || iswspace(last))
     return word.substr(first);
-  bool punctuation = wcschr(L",.!?;:", last) && previous.size() > 1 &&
-                     letter(previous[previous.size() - 2]);
-  if (letter(word[first]) && (letter(last) || punctuation))
+  wchar_t before = previous.size() > 1 ? previous[previous.size() - 2] : 0;
+  bool afterWord = alnum(last) || last == L')' || last == L'”';
+  bool afterMark = wcschr(L",;:!?", last) != nullptr;
+  bool afterPeriod =
+      last == L'.' && (letter(before) || before == L')' || before == L'”' ||
+                       (before >= L'0' && before <= L'9' && !(head >= L'0' && head <= L'9')));
+  if ((alnum(head) || head == L'(' || head == L'“') &&
+      (afterWord || afterMark || afterPeriod))
     return L" " + word.substr(first);
   return word;
 }

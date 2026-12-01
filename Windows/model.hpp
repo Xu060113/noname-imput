@@ -1,6 +1,7 @@
 #pragma once
 #include "common.hpp"
 #include "references.hpp"
+#include "course_files.hpp"
 #include "vendor/json.hpp"
 #include <atomic>
 #include <deque>
@@ -33,7 +34,7 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
                      const std::string &accepted, const std::string &mode,
                      LengthLimits limits, const std::wstring &lastAccepted,
                      const references::fs::path &library = references::directory(),
-                     const std::string &language = {}) {
+                     const std::string &language = {}, const std::string &courseSystem = {}) {
   using json = nlohmann::json;
   std::string key = readKey();
   if (key.empty() || stream->cancelled || !aiEnabled())
@@ -41,11 +42,13 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
   auto header =
       L"Content-Type: application/json\r\nAuthorization: Bearer " + wide(key);
   json user = {{"input", input}, {"accepted", accepted}};
-  for (const auto &p : references::search(library, wide(input)))
-    user["reference_passages"].push_back({{"file", utf8(p.source)}, {"text", utf8(p.text)}});
+  const bool files = !courseSystem.empty();
+  if (!files)
+    for (const auto &p : references::search(library, wide(input)))
+      user["reference_passages"].push_back({{"file", utf8(p.source)}, {"text", utf8(p.text)}});
   if (!mode.empty())
     user["mode"] = mode;
-  if (!language.empty())
+  if (!files && !language.empty())
     user["reply_language"] = language;
   std::string prompt =
       u8"你是逐词输入法引擎。input是用户原文，accepted是已上屏前缀，不要重复。"
@@ -73,8 +76,10 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
                             : limits.forMode(mode);
   if (used >= limit)
     return;
-  user["accepted_characters"] = used;
-  user["answer_target_characters"] = limits.answerTarget();
+  if (!files) {
+    user["accepted_characters"] = used;
+    user["answer_target_characters"] = limits.answerTarget();
+  }
   if (!accepted.empty()) {
     user["remaining_characters"] = limit - used;
     prompt += u8"用户刚确认了accepted末尾的候选，要继续从这个分支生成。"
@@ -95,17 +100,17 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
       json{{"model", "deepseek-flash"},
            {"stream", true},
            {"thinking", {{"type", "disabled"}}},
-           {"max_tokens", std::min<size_t>(8192, 160 + 32 * (limit - used))},
+           {"max_tokens", files ? 900 : std::min<size_t>(8192, 160 + 32 * (limit - used))},
            {"temperature", 0.45},
            {"messages",
-            json::array({{{"role", "system"}, {"content", prompt}},
+            json::array({{{"role", "system"}, {"content", files ? courseSystem : prompt}},
                          {{"role", "user"}, {"content", user.dump()}}})}}
           .dump();
   InternetHandle session{WinHttpOpen(
       L"Yuju/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0)};
   if (!session.value)
     return;
-  WinHttpSetTimeouts(session.value, 4000, 5000, 7000, 15000);
+  WinHttpSetTimeouts(session.value, 4000, 5000, files ? 20000 : 7000, files ? 20000 : 15000);
   InternetHandle connection{WinHttpConnect(session.value, L"api.deepseek.com",
                                            INTERNET_DEFAULT_HTTPS_PORT, 0)};
   if (!connection.value)
@@ -175,7 +180,7 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
         std::lock_guard<std::mutex> guard(stream->lock);
         if (!budget) {
           bool header = frame.is_object() && frame.contains("mode");
-          auto lang = language;
+          auto lang = files ? std::string("en") : language;
           if (lang.empty() && header) lang = frame.value("language", std::string{});
           if (lang.empty() || lang.size() > 32 ||
               lang.find_first_not_of("abcdefghijklmnopqrstuvwxyz-") != lang.npos)
@@ -195,12 +200,17 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
           std::vector<std::wstring> words;
           for (auto &entry : frame) {
             auto w = wide(entry.get<std::string>());
-            if (w.empty() || w.size() > 32 ||
+            if (w.empty() || w.size() > (files ? 256u : 32u) ||
                 w.find_first_of(L"\r\n\t") != std::wstring::npos ||
                 w.find(L'\0') != w.npos)
               return;
             if (std::find(words.begin(), words.end(), w) == words.end())
               words.push_back(w);
+          }
+          if (files) {
+            stream->rows.push_back({{std::move(words.front())}, false});
+            stream->produced = true;
+            continue;
           }
           bool english = stream->language == "en" || stream->language.rfind("en-", 0) == 0;
           auto row = budget->next(words, english);
@@ -222,14 +232,16 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
 }
 inline std::shared_ptr<Stream> predict(std::wstring text, std::wstring accepted,
                                        std::string mode, LengthLimits limits,
-                                       std::wstring lastAccepted = {}, std::string language = {}) {
+                                       std::wstring lastAccepted = {}, std::string language = {}, bool files = false) {
   auto stream = std::make_shared<Stream>();
   ++moduleUsers;
   std::thread([stream, text = utf8(text), accepted = utf8(accepted), mode,
-               limits, lastAccepted = std::move(lastAccepted), language = std::move(language)]() mutable {
+               limits, lastAccepted = std::move(lastAccepted), language = std::move(language), files]() mutable {
     for (int attempt = 0; attempt < 2 && !stream->cancelled; ++attempt) {
       try {
-        runModel(stream, text, accepted, mode, limits, lastAccepted, references::directory(), language);
+        auto course = files ? fileModeSystem() : std::string{};
+        if (files && course.empty()) break;
+        runModel(stream, text, accepted, mode, limits, lastAccepted, references::directory(), language, course);
       } catch (...) {
       }
       std::lock_guard<std::mutex> guard(stream->lock);
