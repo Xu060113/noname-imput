@@ -7,9 +7,9 @@
 | 平台 | 适用系统 | 下载 |
 | --- | --- | --- |
 | macOS | macOS 13 及以上，Apple 芯片或 Intel | [Mac 安装包（ZIP）](https://github.com/Xu060113/noname-imput/releases/download/v1.0.0/Yuju-macOS-universal.zip) |
-| Windows | Windows 10 或 11，Intel／AMD x64 桌面应用 | [Windows 安装程序（EXE）](https://github.com/Xu060113/noname-imput/releases/download/v1.4.1/Yuju-Setup-Windows-x64.exe) |
+| Windows | Windows 10 或 11，Intel／AMD x64 桌面应用 | [Windows 安装程序（EXE）](https://github.com/Xu060113/noname-imput/releases/download/v1.4.2/Yuju-Setup-Windows-x64.exe) |
 
-需要自行构建时，可以下载包含两端代码、词典和测试的[完整源码包](https://github.com/Xu060113/noname-imput/releases/download/v1.4.1/Yuju-Source.zip)。
+需要自行构建时，可以下载包含两端代码、词典和测试的[完整源码包](https://github.com/Xu060113/noname-imput/releases/download/v1.4.2/Yuju-Source.zip)。
 
 ## 试着输入一句话
 
@@ -45,7 +45,7 @@
 
 课程目录和链接共用正文提取功能，支持带文字层的 PDF、静态 HTML、DOCX、XLSX、PPTX、RTF、OpenDocument、TXT、Markdown、CSV、JSON 等。旧版 DOC、XLS、PPT 取决于本机的文字提取器。扫描件需先做 OCR；需要登录、交互或运行网页脚本才能显示的内容可能无法读取。每次复制最多处理 4 个链接，每个最多下载 24 MiB、保留前 8 万字符。结果保存在当前用户的 `%LOCALAPPDATA%\Yuju`。
 
-课程回答每组一个候选，最多六句，末尾注明来源和页码或段号。资料中找不到依据时，显示 `Not found in your course files.`。课程模式使用单独的输出预算。下方长度设置和控制后台导入的参考资料仍适用于常规预测。
+复制带有超链接的文字（例如「阅读课件」）时，只要原应用把目标地址放进剪贴板，后台就会读取对应网页或文档。提问时，课程问答会整理文件或链接中能回答问题的事实，末尾注明来源和页码或段号。资料不足或尚未添加资料时，改用模型知识作答，最后一个候选是 `（not found in your files/link）`。每组一个候选，最多六句。课程模式使用单独的输出预算。下方长度设置和控制后台导入的参考资料仍适用于常规预测。
 
 使用会返回 198.18.0.0/15 虚拟地址的 VPN 时，读取器会向 Cloudflare 的加密 DNS 查询目标域名，以验证其公开地址。DNS 查询只包含域名。
 

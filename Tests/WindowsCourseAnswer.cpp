@@ -8,19 +8,28 @@ int main() {
   if (rules.empty()) return 1;
   auto system = "<course_files>\n[File: FieldNotes.pdf | Page 7]\n"
                 "The launch code for Project Firefly is Cobalt317.\n</course_files>\n" + rules;
-  for (bool missing : {false, true}) {
+  for (int scenario = 0; scenario < 4; ++scenario) {
+    bool missing = scenario >= 2;
     auto stream = std::make_shared<Stream>();
-    auto question = missing ? "What did the course say about lake temperatures?"
+    auto question = missing ? "What is photosynthesis?"
                             : "What is the launch code for Project Firefly?";
-    runModel(stream, question, "", "answer", {8, 8}, L"", {}, "en", system);
+    auto material = system;
+    if (scenario == 1)
+      material = "<course_files>\n[File: Launch notes - example.com/notes | Section 2]\n"
+                 "Firefly uses the launch code Cobalt317.\n</course_files>\n" + rules;
+    if (scenario == 3) material = "<course_files>\n\n</course_files>\n" + rules;
+    runModel(stream, question, "", "answer", {8, 8}, L"", {}, "en", material);
     std::wstring answer;
     for (const auto &row : stream->rows) {
       if (row.words.size() != 1 || row.firstIsBranch) return 1;
       answer += spaced(row.words.front(), answer);
     }
     std::printf("%s\n", utf8(answer).c_str());
-    if (missing ? answer != L"Not found in your course files."
-                : answer.find(L"Cobalt317") == answer.npos ||
-                  answer.find(L"(Source: FieldNotes, p.7)") == answer.npos) return 1;
+    const std::wstring marker = L"（not found in your files/link）";
+    if (missing) {
+      if (answer.size() <= marker.size() || answer.find(marker) != answer.size()-marker.size() ||
+          answer.find(L"light") == answer.npos || answer.find(L"(Source:") != answer.npos) return 1;
+    } else if (answer.find(L"Cobalt317") == answer.npos || answer.find(marker) != answer.npos ||
+               answer.find(scenario == 0 ? L"p.7)" : L"section 2)") == answer.npos) return 1;
   }
 }

@@ -22,7 +22,7 @@ worker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(worker)
 
 
-def copy_on_private_station(text, user, kernel):
+def copy_on_private_station(text, user, kernel, html=None):
     # A clipboard owner window is required to publish an HGLOBAL.
     user.CreateWindowExW.restype = wt.HWND
     owner = user.CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, None, None, None, None)
@@ -30,16 +30,19 @@ def copy_on_private_station(text, user, kernel):
     assert user.OpenClipboard(wt.HWND(owner))
     try:
         assert user.EmptyClipboard()
-        buf = ct.create_unicode_buffer(text)
-        kernel.GlobalAlloc.restype = wt.HGLOBAL
-        data = wt.HGLOBAL(kernel.GlobalAlloc(2, ct.sizeof(buf)))
-        kernel.GlobalLock.restype = ct.c_void_p
-        dest = kernel.GlobalLock(data)
-        assert dest
-        ct.memmove(dest, buf, ct.sizeof(buf))
-        kernel.GlobalUnlock(data)
-        user.SetClipboardData.restype = wt.HANDLE
-        assert user.SetClipboardData(13, data)
+        formats = [(13, ct.create_unicode_buffer(text))]
+        if html:
+            formats.append((user.RegisterClipboardFormatW("HTML Format"), ct.create_string_buffer(html)))
+        for fmt, buf in formats:
+            kernel.GlobalAlloc.restype = wt.HGLOBAL
+            data = wt.HGLOBAL(kernel.GlobalAlloc(2, ct.sizeof(buf)))
+            kernel.GlobalLock.restype = ct.c_void_p
+            dest = kernel.GlobalLock(data)
+            assert dest
+            ct.memmove(dest, buf, ct.sizeof(buf))
+            kernel.GlobalUnlock(data)
+            user.SetClipboardData.restype = wt.HANDLE
+            assert user.SetClipboardData(fmt, data)
     finally:
         user.CloseClipboard()
         user.DestroyWindow(wt.HWND(owner))
@@ -77,15 +80,21 @@ def clipboard_test(live):
             assert not target.exists()
             urls = ("https://example.com https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf"
                     if live else "http://127.0.0.1/")
-            copy_on_private_station("read " + urls, user, kernel)
+            html = "<html><!--StartFragment-->" + "".join(
+                '<a href="' + u + '"><b>课程资料</b></a>' for u in urls.split()) + "<!--EndFragment--></html>"
+            copy_on_private_station("课程资料", user, kernel, html.encode())
             until = time.monotonic() + (160 if live else 12)
-            while not target.exists() and thread.is_alive() and time.monotonic() < until:
+            while thread.is_alive() and time.monotonic() < until:
+                if target.exists():
+                    data = json.loads(target.read_text(encoding="utf-8"))
+                    if data.get("analysis") or data.get("errors"): break
                 time.sleep(.2)
             result = json.loads(target.read_text(encoding="utf-8"))
             if live:
                 assert not result["errors"], result["errors"]
                 assert "Dummy PDF file" in result["knowledge"] and "Example Domain" in result["knowledge"]
                 assert result["analysis"] and len(result["sources"]) == 2
+                assert all("课程资料" in s for s in result["sources"])
             else:
                 assert result["errors"] and not result["knowledge"]
         finally:
@@ -108,5 +117,10 @@ if __name__ == "__main__":
                        for piece in db["knowledge"].split("[File: "))
         print("Nine course document formats OK")
         assert worker.links("见（https://example.com/x），https://example.com/x。") == ["https://example.com/x"]
+        snippet = ('SourceURL:https://example.com/dir/page\r\n<body><a href="/outside">outside</a>'
+                   '<a href="read?x=1&amp;y=2"><!--StartFragment--><b>阅读</b>资料<!--EndFragment--></a></body>').encode()
+        target = worker.clipboard_targets("阅读资料", snippet, b"", "")
+        assert target == [{"url":"https://example.com/dir/read?x=1&y=2", "title":"阅读资料"}]
+        assert worker.clipboard_targets("", b"", br'{\field{\*\fldinst HYPERLINK "https://example.com/a"}}', "")[0]["url"] == "https://example.com/a"
         assert not any(worker.public_address(ip) for ip in ("127.0.0.1", "::1", "10.0.0.1", "169.254.1.1"))
         clipboard_test(args.live)

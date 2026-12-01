@@ -105,7 +105,6 @@ static bool checkInput(HWND editor, ITfKeystrokeMgr *keyboard, const std::string
     if (!popup) { puts("No first candidate after paste."); return false; }
     auto word = candidateWord(popup);
     if (word.empty() || !press(keyboard, '1') || textOf(editor) != L"what is data " + word) return false;
-    if (word == L"Not found in your course files.") return true;
     pumpMessages(120);
     return waitForCandidates() && press(keyboard, '1');
   }

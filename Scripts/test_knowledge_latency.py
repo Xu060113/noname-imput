@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 REPORT = ROOT / ".build/phase0_latency_report.json"  # holds quotes from your files; not committed
 # Same folder list the IME's knowledge file is built from (Scripts/build_knowledge.py).
 FOLDERS = read_folders(data_dir() / "knowledge_folders.txt")
-NOT_FOUND = "Not found in your course files."
+NOT_FOUND = "（not found in your files/link）"
 
 
 def load_questions():
@@ -76,14 +76,12 @@ def request_body(system, question):
 
 
 class Rows:
-    """Same acceptance rules as runModel in Windows/model.hpp, plus the change planned for file mode:
-    when the request already fixes the mode, a missing mode line is tolerated (phase 0 round 4 saw
-    the model start a not-found reply directly with a word row)."""
+    """Decode course answers and append the IME's marker for general knowledge."""
 
-    def __init__(self, requested_mode=None):
+    def __init__(self):
         self.buffer, self.mode_seen, self.ended = "", False, False
         self.rows, self.error = [], None
-        self.requested_mode = requested_mode
+        self.general = False
 
     def feed(self, fragment):
         self.buffer += fragment
@@ -97,26 +95,25 @@ class Rows:
             except json.JSONDecodeError:
                 self.error = f"not JSON: {record[:80]!r}"
                 break
-            if not self.mode_seen and self.requested_mode and isinstance(frame, list):
-                self.mode_seen = True  # no mode line, but the request already said which mode; read this row below
             if not self.mode_seen:
-                if not isinstance(frame, dict) or frame.get("mode") not in ("answer", "continuation"):
+                if not isinstance(frame, dict) or frame.get("mode") != "answer" or frame.get("basis") not in ("reference", "general"):
                     self.error = f"first line is not a mode line: {record[:80]!r}"
                     break
                 self.mode_seen = True
-            elif isinstance(frame, list) and 1 <= len(frame) <= 3:
+                self.general = frame["basis"] == "general"
+            elif isinstance(frame, list) and 1 <= len(frame) <= 512-len(self.rows):
                 words = []
                 for w in frame:
-                    if not isinstance(w, str) or not w or len(w) > 32 or any(c in w for c in "\r\n\t\0"):
+                    if not isinstance(w, str) or not w or len(w) > 256 or any(c in w for c in "\r\n\t\0"):
                         self.error = f"invalid candidate: {w!r}"
                         break
-                    if w not in words:
-                        words.append(w)
+                    words.append(w)
                 if self.error:
                     break
-                self.rows.append(words)
-                new_rows += 1
+                self.rows.extend([w] for w in words)
+                new_rows += len(words)
             elif isinstance(frame, dict) and frame.get("end") is True:
+                if self.general and self.rows: self.rows.append([NOT_FOUND])
                 self.ended = True
             else:
                 self.error = f"unexpected line: {record[:80]!r}"
@@ -162,8 +159,8 @@ def check(answer, pages, expected_file, expected_page, phrase):
     """Return a list of problems; empty means the answer passes."""
     problems = []
     if expected_file is None:
-        if answer.strip() != NOT_FOUND:
-            problems.append(f"should be exactly {NOT_FOUND!r}")
+        if not answer.endswith(NOT_FOUND) or not answer[:-len(NOT_FOUND)].strip() or "(Source:" in answer:
+            problems.append("general answer needs an explanation and the fallback marker")
         return problems
     match = SOURCE.search(answer)
     if not match:
@@ -199,7 +196,7 @@ def ask(key, system, label, question):
     result = {"label": label, "question": question, "headers_ms": None, "first_row_ms": None,
               "total_ms": None, "usage": None, "answer": "", "rows": [], "ended": False,
               "error": None, "problems": []}
-    rows = Rows("answer")
+    rows = Rows()
     raw_text = []
     start = time.perf_counter()
     try:
@@ -245,20 +242,20 @@ def ask(key, system, label, question):
 
 def self_check():
     rows = Rows()
-    rows.feed('{"mode":"answer"}\n["Phishing","It"]\n["is"]\n["fraud",')
-    rows.feed('"a scam"]\n["."]\n{"end":true}\n')
+    rows.feed('{"mode":"answer","basis":"reference"}\n["Phishing","is"]\n["fraud"')
+    rows.feed(']\n["."]\n{"end":true}\n')
     assert rows.error is None and rows.ended and len(rows.rows) == 4, (rows.error, rows.rows)
     assert join_words([r[0] for r in rows.rows]) == "Phishing is fraud."
     bad = Rows()
-    bad.feed('{"mode":"answer"}\n["a","b","c","d"]\n')
-    assert bad.error, "four candidates must be rejected"
-    lenient = Rows("answer")  # round 4: reply started without the mode line
-    lenient.feed('["Not"]\n["found"]\n["in"]\n["your"]\n["course"]\n["files."]\n{"end":true}\n')
-    assert lenient.error is None and lenient.ended and join_words([r[0] for r in lenient.rows]) == NOT_FOUND
+    bad.feed('{"mode":"answer","basis":"reference"}\n["a",null]\n')
+    assert bad.error, "non-text tokens must be rejected"
+    general = Rows()
+    general.feed('{"mode":"answer","basis":"general"}\n["Water"]\n["freezes."]\n{"end":true}\n')
+    assert general.ended and join_words([r[0] for r in general.rows]) == "Water freezes." + NOT_FOUND
     strict = Rows()  # without a requested mode the mode line is still required
     strict.feed('["Not"]\n')
     assert strict.error
-    garbage = Rows("answer")  # tolerance covers only a missing mode line, not other junk
+    garbage = Rows()
     garbage.feed('Not found in your course files.\n')
     assert garbage.error
     cases = {
@@ -293,8 +290,8 @@ def self_check():
     assert check(six.replace("F.", "F. G."), pages, "Tutorial04_笔记", 2, None)
     two = "X is psychological manipulation. (Source: Tutorial04_笔记, p.2)"
     assert check(two, pages, "Tutorial04_笔记", 2, ("psychological manipulation", "product"))
-    assert check(NOT_FOUND, pages, None, None, None) == []
-    assert check("A DSN is not defined. " + NOT_FOUND, pages, None, None, None)
+    assert check(NOT_FOUND, pages, None, None, None)
+    assert check("Water freezes." + NOT_FOUND, pages, None, None, None) == []
 
 
 def main():

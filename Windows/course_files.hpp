@@ -2,6 +2,7 @@
 #include "common.hpp"
 #include "vendor/json.hpp"
 #include <mutex>
+#include <ctime>
 #include <shlobj.h>
 
 // Whole file as UTF-8 with CRLF turned into LF; empty if missing or over 16 MB.
@@ -34,11 +35,12 @@ inline std::string readTextFile(const std::wstring &path) {
 
 // Prefer the settings index to legacy knowledge.txt. Include the latest link excerpts
 // and reuse the resulting system message until a source or the installed rules change.
-inline std::string fileModeSystem() {
+inline std::string fileModeSystem(bool *loading = nullptr) {
   static std::mutex lock;
   static std::string cached;
   static FILETIME knowledgeTime{}, rulesTime{}, linksTime{};
   static bool previousGui = false;
+  static long long loadingUntil = 0;
   wchar_t local[MAX_PATH];
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, local)))
     return {};
@@ -58,25 +60,27 @@ inline std::string fileModeSystem() {
   };
   FILETIME k{}, r{}, l{};
   bool gui = stamp(guiPath, k);
-  bool haveKnowledge = gui || stamp(knowledgePath, k);
+  if (!gui) stamp(knowledgePath, k);
   bool haveLinks = stamp(linkPath, l);
-  if ((!haveKnowledge && !haveLinks) || !stamp(rulesPath, r))
+  if (!stamp(rulesPath, r))
     return {};
   std::lock_guard<std::mutex> guard(lock);
   if (cached.empty() || previousGui != gui || CompareFileTime(&l, &linksTime) || CompareFileTime(&k, &knowledgeTime) ||
       CompareFileTime(&r, &rulesTime)) {
-    auto stored = [](const std::wstring &path) {
+    auto stored = [](const std::wstring &path, long long *until = nullptr) {
       auto doc = nlohmann::json::parse(readTextFile(path), nullptr, false);
+      if (until && doc.is_object()) *until = doc.value("loading_until", 0LL);
       return doc.is_object() && doc.contains("knowledge") && doc["knowledge"].is_string()
           ? doc["knowledge"].get<std::string>() : std::string{};
     };
     std::string knowledge = gui ? stored(guiPath) : readTextFile(knowledgePath);
+    loadingUntil = 0;
     if (haveLinks) {
-      auto linked = stored(linkPath);
+      auto linked = stored(linkPath, &loadingUntil);
       if (!linked.empty()) knowledge += "\n" + linked;
     }
     std::string rules = readTextFile(rulesPath);
-    if (knowledge.empty() || rules.empty())
+    if (rules.empty())
       return {};
     cached = "<course_files>\n" + knowledge + "\n</course_files>\n" + rules;
     knowledgeTime = k;
@@ -84,5 +88,6 @@ inline std::string fileModeSystem() {
     linksTime = l;
     rulesTime = r;
   }
+  if (loading && (*loading = loadingUntil > std::time(nullptr))) return {};
   return cached;
 }

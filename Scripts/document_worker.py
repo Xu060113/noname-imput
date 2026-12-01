@@ -54,6 +54,93 @@ def links(text):
     return result
 
 
+class ClipboardAnchors(html.parser.HTMLParser):
+    def __init__(self, base):
+        super().__init__()
+        self.base = base
+        self.href = ""
+        self.caption = []
+        self.selected = False
+        self.items = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        href = (attrs.get("href") or "").strip()
+        if tag == "base" and href:
+            self.base = urllib.parse.urljoin(self.base, href)
+        if tag == "a":
+            self.handle_endtag("a")
+            if href and not href.startswith("#"):
+                self.href = urllib.parse.urljoin(self.base, href)
+        if tag == "img" and attrs.get("alt"):
+            self.handle_data(attrs["alt"])
+
+    def handle_data(self, data):
+        if self.selected and self.href:
+            self.caption.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            if self.selected and self.href:
+                self.items.append((self.href, "".join(self.caption)))
+            self.href = ""
+            self.caption = []
+
+
+def html_anchors(data):
+    # CF_HTML offsets count UTF-8 bytes. The selected text may start inside an anchor.
+    if not data:
+        return []
+    header = data.split(b"<", 1)[0][:8192]
+    fields = dict(re.findall(rb"(?:^|[\r\n])(\w+):([^\r\n]*)", header))
+    base = fields.get(b"SourceURL", b"").strip().decode("utf-8", "replace")
+    for kind in (b"Selection", b"Fragment"):
+        start = fields.get(b"Start"+kind, b"").strip()
+        end = fields.get(b"End"+kind, b"").strip()
+        if (len(start) <= 12 and len(end) <= 12 and start.isdigit() and end.isdigit()
+                and 0 <= int(start) < int(end) <= len(data)):
+            left, right = int(start), int(end)
+            break
+    else:
+        begin = re.search(br"<!--\s*StartFragment\s*-->", data, re.I)
+        finish = re.search(br"<!--\s*EndFragment\s*-->", data, re.I)
+        if begin and finish:
+            left, right = begin.end(), finish.start()
+        elif not fields:
+            left, right = 0, len(data)
+        else:
+            return []
+    parser = ClipboardAnchors(base)
+    try:
+        parser.feed(data[:left].decode("utf-8", "replace"))
+        parser.selected = True
+        parser.feed(data[left:right].decode("utf-8", "replace"))
+        parser.close()
+        parser.handle_endtag("a")
+    except (ValueError, AssertionError):
+        pass
+    return parser.items
+
+
+def clipboard_targets(plain, html, rtf, shortcut):
+    candidates = html_anchors(html)
+    # Word's RTF clipboard can contain HYPERLINK instructions without an HTML flavor.
+    fields = re.findall(rb'\\fldinst\b[\s{}]*(?:\\[a-z]+-?\d*\s*)*\s*HYPERLINK\s+"?(https?://[^"{}\s\\]+)', rtf, re.I)
+    candidates.extend((value.decode("ascii", "ignore"), "") for value in fields)
+    if shortcut:
+        candidates.append((shortcut, plain))
+    candidates.extend((url, "") for url in links(plain))
+    result = {}
+    for url, caption in candidates:
+        if not re.match(r"^https?://", url, re.I) or len(url) > 8192 or url in result:
+            continue
+        caption = " ".join(caption.split())[:160]
+        result[url] = {"url": url, "title": caption if not links(caption) else ""}
+        if len(result) == 4:
+            break
+    return list(result.values())
+
+
 def public_address(value):
     ip = ipaddress.ip_address(value)
     if isinstance(ip, ipaddress.IPv6Address):
@@ -283,11 +370,13 @@ def extension(u, headers, data):
     raise ValueError("无法识别链接的文件格式")
 
 
-def linked_document(url):
+def linked_document(url, title=""):
     u, headers, data = download(url)
     ext = extension(u, headers, data)
     # Query strings can contain signed download tokens. Use only a short display name as the source.
     label = (u.hostname or "") + "/" + Path(urllib.parse.unquote(u.path)).name[:120]
+    if title:
+        label = title + " — " + label
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp) / ("document" + ext)
         p.write_bytes(data)
@@ -325,23 +414,28 @@ def summarize(material):
     finally: conn.close()
 
 
-def analyze(urls):
+def analyze(urls, excerpts=None):
     sources, material, failures = [], [], []
-    for i, url in enumerate(urls[:4], 1):
+    for i, target in enumerate(urls[:4], 1):
         try:
-            source, pages = linked_document(url)
+            source, pages = (linked_document(target["url"], target.get("title", ""))
+                             if isinstance(target, dict) else linked_document(target))
             sources.append(source)
             material.append(pages)
         except Exception as exc:
             failures.append(f"链接 {i}：" + (str(exc) if type(exc) is ValueError else "无法下载或提取正文"))
     knowledge = "\n".join(material)
+    updated = time.strftime("%Y-%m-%d %H:%M:%S")
+    if excerpts and knowledge:
+        save(excerpts, json.dumps(dict(sources=sources, knowledge=knowledge, analysis="",
+                                       errors=failures, updated=updated), ensure_ascii=False))
     analysis = ""
     if knowledge:
         try: analysis = summarize(knowledge)
         except Exception as exc:
             failures.append(str(exc) if type(exc) is ValueError else f"分析服务暂时不可用（{type(exc).__name__}）")
     return dict(sources=sources, knowledge=knowledge, analysis=analysis, errors=failures,
-                updated=time.strftime("%Y-%m-%d %H:%M:%S"))
+                updated=updated)
 
 
 def clipboard_urls():
@@ -367,13 +461,21 @@ def clipboard_urls():
                 try:
                     if kernel.GlobalSize(data) < 4 or not ct.c_uint32.from_address(p).value: return []
                 finally: kernel.GlobalUnlock(data)
-        data = user.GetClipboardData(13)
-        if not data: return []
-        n = min(kernel.GlobalSize(data)//2, 131072)
-        p = kernel.GlobalLock(data)
-        if not p: return []
-        try: return links(ct.wstring_at(p, n).partition("\0")[0])
-        finally: kernel.GlobalUnlock(data)
+        def payload(fmt, limit):
+            if not user.IsClipboardFormatAvailable(fmt): return b""
+            data = user.GetClipboardData(fmt)
+            if not data: return b""
+            size = min(kernel.GlobalSize(data), limit)
+            p = kernel.GlobalLock(data)
+            if not p: return b""
+            try: return ct.string_at(p, size)
+            finally: kernel.GlobalUnlock(data)
+        def wide(data):
+            return data.decode("utf-16-le", "replace").partition("\0")[0]
+        register = user.RegisterClipboardFormatW
+        return clipboard_targets(wide(payload(13, 262144)), payload(register("HTML Format"), 2 << 20),
+                                 payload(register("Rich Text Format"), 1 << 20),
+                                 wide(payload(register("UniformResourceLocatorW"), 16386)))
     finally: user.CloseClipboard()
 
 
@@ -389,6 +491,15 @@ def stop(proc):
     if proc and proc.poll() is None:
         proc.terminate()
         proc.wait()
+
+
+def finish_loading(marker, message):
+    path = STATE / "links.json"
+    try:
+        if marker and path.read_text(encoding="utf-8") == marker:
+            save(path, json.dumps({"errors": [message]}, ensure_ascii=False))
+    except FileNotFoundError:
+        pass
 
 
 def owns_startup():
@@ -413,15 +524,19 @@ def watch():
     user = ct.windll.user32
     previous = user.GetClipboardSequenceNumber()
     proc = None
+    marker = ""
     generation = preference("LinkGeneration")
     with tempfile.TemporaryDirectory(prefix="yuju-links-") as tmp:
         pending = Path(tmp)/"result.json"
+        excerpts = pending.with_suffix(".excerpts")
         try:
             while preference("LinkReader") == 1 and owns_startup():
                 seq = user.GetClipboardSequenceNumber()
                 current = preference("LinkGeneration")
                 if current != generation or preference("AIEnabled") != 1:
                     stop(proc)
+                    if proc:
+                        finish_loading(marker, "本次链接读取已取消。")
                     proc, previous, generation = None, seq, current
                 if seq != previous:
                     urls = clipboard_urls()
@@ -430,12 +545,19 @@ def watch():
                     if urls:
                         stop(proc)
                         pending.unlink(missing_ok=True)
+                        excerpts.unlink(missing_ok=True)
+                        marker = json.dumps({"loading_until": int(time.time()) + 212, "job": time.time_ns()})
+                        save(STATE/"links.json", marker)
                         save(STATE/"link_status.txt", "正在读取并分析新复制的链接…")
                         proc = subprocess.Popen([sys.executable, "-I", __file__, "analyze", str(pending)],
                                                 stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
                         proc.stdin.write(json.dumps(urls, ensure_ascii=False).encode())
                         proc.stdin.close()
                         started = time.monotonic()
+                if proc and excerpts.exists() and generation == preference("LinkGeneration"):
+                    save(STATE/"links.json", excerpts.read_text(encoding="utf-8"))
+                    excerpts.unlink()
+                    save(STATE/"link_status.txt", "链接正文已可用于问答，正在生成摘要…")
                 if proc and (proc.poll() is not None or time.monotonic()-started > 210):
                     stop(proc)
                     if generation != preference("LinkGeneration") or not preference("LinkReader") or not preference("AIEnabled"):
@@ -447,17 +569,21 @@ def watch():
                         status = "已处理，请查看下方提示" if json.loads(payload)["errors"] else "分析完成"
                         save(STATE/"link_status.txt", status)
                     else:
+                        finish_loading(marker, "链接处理超时或失败。")
                         save(STATE/"link_status.txt", "链接处理超时或失败。")
                     proc = None
                 time.sleep(.25)
-        finally: stop(proc)
+        finally:
+            stop(proc)
+            if proc:
+                finish_loading(marker, "本次链接读取已取消。")
 
 
 def main():
     mode, *args = sys.argv[1:]
     if mode == "watch": watch()
     elif mode == "analyze":
-        result = analyze(json.loads(sys.stdin.buffer.read(180000)))
+        result = analyze(json.loads(sys.stdin.buffer.read(180000)), Path(args[0]).with_suffix(".excerpts"))
         save(Path(args[0]), json.dumps(result, ensure_ascii=False))
     elif mode == "index":
         try: status = index(args)

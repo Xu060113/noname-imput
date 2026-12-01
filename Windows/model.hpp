@@ -137,6 +137,8 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
   std::string sse, tokens;
   std::optional<PredictionBudget> budget;
   unsigned rowCount = 0;
+  bool generalAnswer = false;
+  std::deque<CandidateRow> generalRows;
   char buffer[2048];
   DWORD count = 0;
   while (!stream->cancelled &&
@@ -180,6 +182,12 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
         std::lock_guard<std::mutex> guard(stream->lock);
         if (!budget) {
           bool header = frame.is_object() && frame.contains("mode");
+          if (files) {
+            if (!header) return;
+            auto basis = frame.value("basis", std::string{});
+            if (basis != "reference" && basis != "general") return;
+            generalAnswer = basis == "general" || courseSystem.rfind("<course_files>\n\n</course_files>", 0) == 0;
+          }
           auto lang = files ? std::string("en") : language;
           if (lang.empty() && header) lang = frame.value("language", std::string{});
           if (lang.empty() || lang.size() > 32 ||
@@ -195,22 +203,40 @@ inline void runModel(std::shared_ptr<Stream> stream, const std::string &input,
           if (header)
             continue;
         }
+        if (files && frame.is_object() && frame.value("end", false)) {
+          if (generalAnswer && !generalRows.empty()) {
+            generalRows.push_back({{L"（not found in your files/link）"}, false});
+            stream->rows.swap(generalRows);
+            stream->produced = true;
+          }
+          return;
+        }
+        // Course mode has a single wording. A packed array contains consecutive
+        // tokens; keep them as separate choices in the order supplied.
+        if (files) {
+          if (!frame.is_array() || frame.empty() || frame.size() > 512 - rowCount) return;
+          for (const auto &token : frame) {
+            if (!token.is_string()) return;
+            auto word = wide(token.get<std::string>());
+            if (word.empty() || word.size() > 256 || word.find_first_of(L"\r\n\t") != word.npos ||
+                word.find(L'\0') != word.npos) return;
+            (generalAnswer ? generalRows : stream->rows).push_back({{std::move(word)}, false});
+            ++rowCount;
+          }
+          if (!generalAnswer) stream->produced = true;
+          continue;
+        }
         if (frame.is_array() && frame.size() >= 1 && frame.size() <= 3 &&
                    ++rowCount <= 512) {
           std::vector<std::wstring> words;
           for (auto &entry : frame) {
             auto w = wide(entry.get<std::string>());
-            if (w.empty() || w.size() > (files ? 256u : 32u) ||
+            if (w.empty() || w.size() > 32 ||
                 w.find_first_of(L"\r\n\t") != std::wstring::npos ||
                 w.find(L'\0') != w.npos)
               return;
             if (std::find(words.begin(), words.end(), w) == words.end())
               words.push_back(w);
-          }
-          if (files) {
-            stream->rows.push_back({{std::move(words.front())}, false});
-            stream->produced = true;
-            continue;
           }
           bool english = stream->language == "en" || stream->language.rfind("en-", 0) == 0;
           auto row = budget->next(words, english);
@@ -239,7 +265,13 @@ inline std::shared_ptr<Stream> predict(std::wstring text, std::wstring accepted,
                limits, lastAccepted = std::move(lastAccepted), language = std::move(language), files]() mutable {
     for (int attempt = 0; attempt < 2 && !stream->cancelled; ++attempt) {
       try {
-        auto course = files ? fileModeSystem() : std::string{};
+        bool loading = false;
+        auto course = files ? fileModeSystem(&loading) : std::string{};
+        while (loading && !stream->cancelled && aiEnabled()) {
+          Sleep(250);
+          loading = false;
+          course = fileModeSystem(&loading);
+        }
         if (files && course.empty()) break;
         runModel(stream, text, accepted, mode, limits, lastAccepted, references::directory(), language, course);
       } catch (...) {
